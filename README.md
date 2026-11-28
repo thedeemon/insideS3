@@ -14,3 +14,5 @@ The camera lives on the unit three-sphere in four dimensions. Its right, up and 
 The cube is centered about 0.644 sphere radii ahead. Its vertices start about 0.55 to 0.78 radii from the camera. Swift renders the 640 × 480 RGBA buffer in WebAssembly, and JavaScript handles keyboard input and displays the pixels.
 
 The mesh uses eight shared vertices and twelve indexed triangles. Triangles larger than 200 square pixels split into four at normalized 4D edge midpoints. Each resulting triangle gets a tint from the 4D world coordinates of its first corner. At the screen edges, only pixel coverage is cropped, so crossing an edge preserves the subdivision pattern. Swift generates a seamless 64 × 64 cobblestone tile on the first frame. It repeats twice in each direction per face using perspective-correct texture coordinates. The rasterizer interpolates depth at each pixel and keeps the nearest surface.
+
+A fixed seed distributes 8,192 stationary dust points uniformly over S³. Points within 0.6 sphere radii of the camera draw as depth-tested, untextured 2 × 2 particles.

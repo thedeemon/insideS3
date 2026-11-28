@@ -61,6 +61,22 @@ private enum Cube {
         let z = i & 4 == 0 ? -0.12 : 0.12
         return unit(Vector(x, y, 0.8*z + 0.6, 0.8 - 0.6*z))
     }
+    // Fixed direction toward the Sun in the cube's local frame: left, up, and front.
+    static let illumination: [UInt32] = {
+        let sun = unit(Vector(-0.55, 0.80, -0.70, 0))
+        // Each spherical face lies in a 4D hyperplane, e.g. -z - 0.12w = 0
+        // for the front face. Its outward normal is tangent to S³ on that face.
+        let normals = [
+            Vector(0,0,-1,-0.12), Vector(0,0,1,-0.12),
+            Vector(-1,0,0,-0.12), Vector(1,0,0,-0.12),
+            Vector(0,-1,0,-0.12), Vector(0,1,0,-0.12)
+        ]
+        return normals.map { normal in
+            let diffuse = max(0, (unit(normal)*sun).sum())
+            return UInt32(255 * (0.38 + 0.62*diffuse))
+        }
+    }()
+
     static let indices = [
         0,2,3, 0,3,1,  4,5,7, 4,7,6,
         0,4,6, 0,6,2,  1,3,7, 1,7,5,
@@ -82,6 +98,56 @@ private enum Target {
 // midpoints in this basis are identical to those in world coordinates.
 private func cameraPoint(_ p: Vector, _ f: Frame) -> Vector {
     Vector((p*f.right).sum(), (p*f.up).sum(), (p*f.forward).sum(), (p*f.position).sum())
+}
+
+private enum Dust {
+    static let minimumDot = cos(0.6)
+    static let points: [Vector] = {
+        var seed: UInt32 = 0x893ab7d1
+        func component() -> Double {
+            seed ^= seed << 13
+            seed ^= seed >> 17
+            seed ^= seed << 5
+            return Double(seed) / 2147483648.0 - 1
+        }
+        // Sample uniformly inside the 4D ball, then retain only the direction.
+        var points: [Vector] = []
+        points.reserveCapacity(8192)
+        while points.count < 8192 {
+            let v = Vector(component(), component(), component(), component())
+            let lengthSquared = (v*v).sum()
+            if lengthSquared > 0 && lengthSquared <= 1 {
+                points.append(v / lengthSquared.squareRoot())
+            }
+        }
+        return points
+    }()
+}
+
+private func screenPosition(_ p: Vector) -> (x: Double, y: Double, depth: Double) {
+    (320 + 420*p.x/p.z, 240 - 420*p.y/p.z, p.w/p.z)
+}
+
+private func drawDust(from frame: Frame) {
+    for point in Dust.points {
+        // The dot product of unit positions is the cosine of their geodesic distance.
+        guard (frame.position*point).sum() > Dust.minimumDot else { continue }
+        let p = cameraPoint(point, frame)
+        guard p.z > 1e-7 else { continue }
+        let sample = screenPosition(p)
+        guard sample.x >= -0.5, sample.x < Double(Target.width) + 0.5,
+              sample.y >= -0.5, sample.y < Double(Target.height) + 0.5 else { continue }
+        let left = Int(floor(sample.x - 0.5)), top = Int(floor(sample.y - 0.5))
+        for y in top...top+1 where y >= 0 && y < Target.height {
+            for x in left...left+1 where x >= 0 && x < Target.width {
+                let i = y*Target.width + x
+                if sample.depth > Target.depth[i] {
+                    Target.depth[i] = sample.depth
+                    Target.pixels[i] = 0xffdfd5c7
+                }
+            }
+        }
+    }
 }
 
 private enum Cobblestone {
@@ -126,7 +192,8 @@ private func project(_ p: Vector, plane: Int) -> ScreenPoint {
     let v = plane == 2 ? localZ : world.y
     // Ratios of these interpolants give perspective-correct face coordinates.
     let texture = SIMD3(u, v, localW) / p.z
-    return ScreenPoint(x: 320 + 420*p.x/p.z, y: 240 - 420*p.y/p.z, depth: p.w/p.z, texture: texture)
+    let sample = screenPosition(p)
+    return ScreenPoint(x: sample.x, y: sample.y, depth: sample.depth, texture: texture)
 }
 
 private func edge(_ a: ScreenPoint, _ b: ScreenPoint, _ x: Double, _ y: Double) -> Double {
@@ -147,19 +214,20 @@ private func triangleColor(_ corner: Vector) -> UInt32 {
     return 0xff404040 + (hash & 0x00bfbfbf)
 }
 
-private func draw(_ a: Vector, _ b: Vector, _ c: Vector, plane: Int) {
+private func draw(_ a: Vector, _ b: Vector, _ c: Vector, face: Int) {
     // A great-circle edge stays within any homogeneous half-space containing
     // both endpoints. Reject invisible branches without changing their vertices.
     for normal in Target.viewportPlanes {
         if max((a*normal).sum(), (b*normal).sum(), (c*normal).sum()) < 0 { return }
     }
 
+    let plane = face / 2
     let near = 1e-7
     guard max(a.z, b.z, c.z) >= near else { return }
     if min(a.z, b.z, c.z) >= near {
         let p = project(a, plane: plane), q = project(b, plane: plane), r = project(c, plane: plane)
         if abs(edge(p, q, r.x, r.y)) <= 400 {
-            rasterize(p, q, r, color: triangleColor(a))
+            rasterize(p, q, r, color: triangleColor(a), light: Cube.illumination[face])
             return
         }
     } else {
@@ -174,19 +242,19 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector, plane: Int) {
         if twiceArea <= 400 {
             let color = triangleColor(a)
             for i in 1..<front.count-1 {
-                rasterize(front[0], front[i], front[i+1], color: color)
+                rasterize(front[0], front[i], front[i+1], color: color, light: Cube.illumination[face])
             }
             return
         }
     }
     let ab = unit(a+b), bc = unit(b+c), ca = unit(c+a)
-    draw(a, ab, ca, plane: plane)
-    draw(b, bc, ab, plane: plane)
-    draw(c, ca, bc, plane: plane)
-    draw(ab, bc, ca, plane: plane)
+    draw(a, ab, ca, face: face)
+    draw(b, bc, ab, face: face)
+    draw(c, ca, bc, face: face)
+    draw(ab, bc, ca, face: face)
 }
 
-private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, color: UInt32) {
+private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, color: UInt32, light: UInt32) {
     let twiceArea = edge(p, q, r.x, r.y)
     guard abs(twiceArea) > 1e-12 else { return }
     // Clamp in floating point before converting very distant projections to wasm32 Int.
@@ -197,9 +265,9 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, col
     guard left <= right && top <= bottom else { return }
     let tile = Cobblestone.tile
     // Retain a subtle first-corner tint so the subdivision stays visible.
-    let red = 168 + (color & 255)/3
-    let green = 168 + ((color >> 8) & 255)/3
-    let blue = 168 + ((color >> 16) & 255)/3
+    let red = (168 + (color & 255)/3) * light / 255
+    let green = (168 + ((color >> 8) & 255)/3) * light / 255
+    let blue = (168 + ((color >> 16) & 255)/3) * light / 255
     for y in Int(top)...Int(bottom) {
         for x in Int(left)...Int(right) {
             let sx = Double(x)+0.5, sy = Double(y)+0.5
@@ -254,7 +322,8 @@ public func imagePixels() -> UnsafeMutablePointer<UInt32> {
     Target.depth.update(repeating: -.infinity, count: count)
     let vertices = Cube.corners.map { cameraPoint($0, Scene.camera) }
     for i in stride(from: 0, to: Cube.indices.count, by: 3) {
-        draw(vertices[Cube.indices[i]], vertices[Cube.indices[i+1]], vertices[Cube.indices[i+2]], plane: i/12)
+        draw(vertices[Cube.indices[i]], vertices[Cube.indices[i+1]], vertices[Cube.indices[i+2]], face: i/6)
     }
+    drawDust(from: Scene.camera)
     return Target.pixels
 }
