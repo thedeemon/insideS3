@@ -1,0 +1,16 @@
+# Inside S³
+
+Build with the Embedded Swift 6.4.3 WASM SDK and serve the directory.
+
+```sh
+sh build.sh
+python3 -m http.server 8000
+```
+
+Open <http://localhost:8000/>. Use W/S, A/D and Q/E to move forward/back, left/right and down/up. The arrows turn the camera, Z/C roll it, and R restores the starting view.
+
+The camera lives on the unit three-sphere in four dimensions. Its right, up and forward vectors form an orthonormal tangent frame. The renderer projects the initial direction of the shortest great-circle path to each vertex through a perspective camera. Moving rotates the camera position and the corresponding tangent axis together.
+
+The cube is centered about 0.644 sphere radii ahead. Its vertices start about 0.55 to 0.78 radii from the camera. Swift renders the 640 × 480 RGBA buffer in WebAssembly, and JavaScript handles keyboard input and displays the pixels.
+
+The mesh uses eight shared vertices and twelve indexed triangles. Triangles larger than 200 square pixels split into four at normalized 4D edge midpoints. Each resulting triangle gets a flat color from the 4D world coordinates of its first corner. At the screen edges, only pixel coverage is cropped, so crossing an edge preserves the subdivision pattern. The rasterizer interpolates depth at each pixel and keeps the nearest surface.

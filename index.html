@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inside S³</title>
+  <style>
+    body { font: 16px system-ui, sans-serif; margin: 2rem; background: #171923; color: #f5f5f5; }
+    canvas { display: block; width: 640px; height: auto; max-width: 100%; image-rendering: pixelated; }
+  </style>
+</head>
+<body>
+  <h1>Inside S³</h1>
+  <canvas id="image" width="640" height="480" aria-label="A solid cube viewed from inside a three-sphere"></canvas>
+  <p>W/S move forward/back · A/D move left/right · Q/E move down/up</p>
+  <p>Arrow keys look around · Z/C roll · R resets the camera</p>
+  <p id="status">Loading WASM…</p>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
