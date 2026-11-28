@@ -119,6 +119,7 @@ private enum Target {
     ]
     static let width = 640, height = 480
     static let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: width * height)
+    static let background: UInt32 = 0xff21150e
     static let depth = UnsafeMutablePointer<Double>.allocate(capacity: width * height)
 }
 
@@ -156,7 +157,19 @@ private func screenPosition(_ p: Vector) -> (x: Double, y: Double, depth: Double
     (320 + 420*p.x/p.z, 240 - 420*p.y/p.z, p.w/p.z)
 }
 
+private func blend(_ color: UInt32, over backdrop: UInt32, opacity: Double) -> UInt32 {
+    let visibility = UInt32(min(1, max(0, opacity)) * 256)
+    let remainder = 256 - visibility
+    func channel(_ shift: Int) -> UInt32 {
+        let source = (color >> shift) & 255
+        let background = (backdrop >> shift) & 255
+        return ((visibility * source + remainder * background) >> 8) << shift
+    }
+    return 0xff000000 | channel(0) | channel(8) | channel(16)
+}
+
 private func drawDust(from frame: Frame) {
+    var visible: [Vector] = []
     for point in Dust.points {
         // The dot product of unit positions is the cosine of their geodesic distance.
         guard (frame.position*point).sum() > Dust.minimumDot else { continue }
@@ -165,13 +178,20 @@ private func drawDust(from frame: Frame) {
         let sample = screenPosition(p)
         guard sample.x >= -0.5, sample.x < Double(Target.width) + 0.5,
               sample.y >= -0.5, sample.y < Double(Target.height) + 0.5 else { continue }
+        visible.append(p)
+    }
+    // Composite transparent particles from far to near over the rendered scene.
+    visible.sort { $0.w < $1.w }
+    for p in visible {
+        let sample = screenPosition(p)
         let left = Int(floor(sample.x - 0.5)), top = Int(floor(sample.y - 0.5))
+        let t = min(1, (p.w - Dust.minimumDot) / (1 - Dust.minimumDot))
+        let opacity = t*t*(3 - 2*t)
         for y in top...top+1 where y >= 0 && y < Target.height {
             for x in left...left+1 where x >= 0 && x < Target.width {
                 let i = y*Target.width + x
                 if sample.depth > Target.depth[i] {
-                    Target.depth[i] = sample.depth
-                    Target.pixels[i] = 0xffdfd5c7
+                    Target.pixels[i] = blend(0xffdfd5c7, over: Target.pixels[i], opacity: opacity)
                 }
             }
         }
@@ -289,7 +309,12 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, lig
                 let tx = Int(floor(tex.x*scale + 64)) & 63
                 let ty = Int(floor(tex.y*scale + 64)) & 63
                 let luminance = UInt32(tile[ty*64 + tx]) * light / 255
-                Target.pixels[i] = 0xff000000 | luminance | (luminance << 8) | (luminance << 16)
+                let color = luminance | (luminance << 8) | (luminance << 16)
+                // The camera-space point is proportional to (rayX, rayY, 1, depth).
+                // Normalize it to recover w, the cosine of its geodesic distance.
+                let rayX = (sx - 320) / 420, rayY = (240 - sy) / 420
+                let cosineDistance = depth / (rayX*rayX + rayY*rayY + 1 + depth*depth).squareRoot()
+                Target.pixels[i] = blend(color, over: Target.background, opacity: (1 + cosineDistance) * 0.5)
             }
         }
     }
@@ -321,7 +346,7 @@ public func imageHeight() -> Int32 { Int32(Target.height) }
 @_cdecl("image_pixels")
 public func imagePixels() -> UnsafeMutablePointer<UInt32> {
     let count = Target.width * Target.height
-    Target.pixels.update(repeating: 0xff21150e, count: count)
+    Target.pixels.update(repeating: Target.background, count: count)
     Target.depth.update(repeating: -.infinity, count: count)
     let worldCamera = Scene.camera
     for cube in RingCube.construction {
