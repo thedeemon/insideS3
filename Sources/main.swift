@@ -55,33 +55,61 @@ public func cameraStep(_ keys: Int32, _ seconds: Double) {
 private func unit(_ v: Vector) -> Vector { v / (v * v).sum().squareRoot() }
 
 private enum Cube {
+    static let ringCount = 26
+    // The two end faces are at angular offsets ±π/N from the cube center.
+    static let halfWidth = tan(Double.pi / Double(ringCount))
     static let corners: [Vector] = (0..<8).map { i in
-        let x = i & 1 == 0 ? -0.12 : 0.12
-        let y = i & 2 == 0 ? -0.12 : 0.12
-        let z = i & 4 == 0 ? -0.12 : 0.12
-        return unit(Vector(x, y, 0.8*z + 0.6, 0.8 - 0.6*z))
+        let x = i & 1 == 0 ? -halfWidth : halfWidth
+        let y = i & 2 == 0 ? -halfWidth : halfWidth
+        let z = i & 4 == 0 ? -halfWidth : halfWidth
+        return unit(Vector(x, y, z, 1))
     }
-    // Fixed direction toward the Sun in the cube's local frame: left, up, and front.
-    static let illumination: [UInt32] = {
-        let sun = unit(Vector(-0.55, 0.80, -0.70, 0))
-        // Each spherical face lies in a 4D hyperplane, e.g. -z - 0.12w = 0
-        // for the front face. Its outward normal is tangent to S³ on that face.
-        let normals = [
-            Vector(0,0,-1,-0.12), Vector(0,0,1,-0.12),
-            Vector(-1,0,0,-0.12), Vector(1,0,0,-0.12),
-            Vector(0,-1,0,-0.12), Vector(0,1,0,-0.12)
-        ]
-        return normals.map { normal in
-            let diffuse = max(0, (unit(normal)*sun).sum())
-            return UInt32(255 * (0.38 + 0.62*diffuse))
-        }
-    }()
+    static let normals = [
+        Vector(0,0,-1,-halfWidth), Vector(0,0,1,-halfWidth),
+        Vector(-1,0,0,-halfWidth), Vector(1,0,0,-halfWidth),
+        Vector(0,-1,0,-halfWidth), Vector(0,1,0,-halfWidth)
+    ]
 
     static let indices = [
         0,2,3, 0,3,1,  4,5,7, 4,7,6,
         0,4,6, 0,6,2,  1,3,7, 1,7,5,
         0,1,5, 0,5,4,  2,6,7, 2,7,3
     ]
+}
+
+private struct RingCube {
+    let basis: Frame
+    let faces: [Int]
+    let light: [UInt32]
+
+    static let construction: [RingCube] = {
+        var origin = Frame()
+        rotate(&origin.position, &origin.forward, atan2(0.6, 0.8))
+        let sun = unit(-0.55*origin.right + 0.80*origin.up - 0.70*origin.forward)
+        var cubes: [RingCube] = []
+        for horizontal in [true, false] {
+            for step in 0..<Cube.ringCount {
+                let crossing = step == 0 || step == Cube.ringCount/2
+                if crossing && !horizontal { continue }
+                let angle = 2 * Double.pi * Double(step) / Double(Cube.ringCount)
+                var basis = origin
+                if horizontal {
+                    rotate(&basis.position, &basis.right, angle)
+                } else {
+                    rotate(&basis.position, &basis.up, angle)
+                }
+                // Exclude the shared end faces along each connected axis.
+                var faces = [0, 1]
+                if !crossing { faces += horizontal ? [4, 5] : [2, 3] }
+                let localSun = cameraPoint(sun, basis)
+                let light = Cube.normals.map {
+                    UInt32(255 * (0.38 + 0.62 * max(0, (unit($0)*localSun).sum())))
+                }
+                cubes.append(RingCube(basis: basis, faces: faces, light: light))
+            }
+        }
+        return cubes
+    }()
 }
 
 private enum Target {
@@ -180,18 +208,14 @@ private struct ScreenPoint {
     let texture: SIMD3<Double>
 }
 
-private func project(_ p: Vector, plane: Int) -> ScreenPoint {
+private func project(_ p: Vector, plane: Int, camera: Frame) -> ScreenPoint {
     // Along any one pixel ray, w/z is proportional to cot(geodesic distance).
     // It increases toward the camera and interpolates linearly on screen.
-    let f = Scene.camera
-    let world = p.x*f.right + p.y*f.up + p.z*f.forward + p.w*f.position
-    // Undo the cube's initial rotation to recover homogeneous cube coordinates.
-    let localZ = 0.8*world.z - 0.6*world.w
-    let localW = 0.6*world.z + 0.8*world.w
-    let u = plane == 1 ? localZ : world.x
-    let v = plane == 2 ? localZ : world.y
-    // Ratios of these interpolants give perspective-correct face coordinates.
-    let texture = SIMD3(u, v, localW) / p.z
+    // The camera frame is expressed in the current cube's coordinates.
+    let local = p.x*camera.right + p.y*camera.up + p.z*camera.forward + p.w*camera.position
+    let u = plane == 1 ? local.z : local.x
+    let v = plane == 2 ? local.z : local.y
+    let texture = SIMD3(u, v, local.w) / p.z
     let sample = screenPosition(p)
     return ScreenPoint(x: sample.x, y: sample.y, depth: sample.depth, texture: texture)
 }
@@ -200,26 +224,25 @@ private func edge(_ a: ScreenPoint, _ b: ScreenPoint, _ x: Double, _ y: Double) 
     (b.x-a.x)*(y-a.y) - (b.y-a.y)*(x-a.x)
 }
 
-private func draw(_ a: Vector, _ b: Vector, _ c: Vector, face: Int) {
+private func draw(_ a: Vector, _ b: Vector, _ c: Vector, plane: Int, light: UInt32, camera: Frame) {
     // A great-circle edge stays within any homogeneous half-space containing
     // both endpoints. Reject invisible branches without changing their vertices.
     for normal in Target.viewportPlanes {
         if max((a*normal).sum(), (b*normal).sum(), (c*normal).sum()) < 0 { return }
     }
 
-    let plane = face / 2
     let near = 1e-7
     guard max(a.z, b.z, c.z) >= near else { return }
     if min(a.z, b.z, c.z) >= near {
-        let p = project(a, plane: plane), q = project(b, plane: plane), r = project(c, plane: plane)
+        let p = project(a, plane: plane, camera: camera), q = project(b, plane: plane, camera: camera), r = project(c, plane: plane, camera: camera)
         if abs(edge(p, q, r.x, r.y)) <= 400 {
-            rasterize(p, q, r, light: Cube.illumination[face])
+            rasterize(p, q, r, light: light)
             return
         }
     } else {
         // Perspective division is singular at z=0. Measure the front portion,
         // but always subdivide the original spherical triangle.
-        let front = clipped([a,b,c], normal: Vector(0,0,1,0), offset: near).map { project($0, plane: plane) }
+        let front = clipped([a,b,c], normal: Vector(0,0,1,0), offset: near).map { project($0, plane: plane, camera: camera) }
         guard front.count >= 3 else { return }
         var twiceArea = 0.0
         for i in 1..<front.count-1 {
@@ -227,16 +250,16 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector, face: Int) {
         }
         if twiceArea <= 400 {
             for i in 1..<front.count-1 {
-                rasterize(front[0], front[i], front[i+1], light: Cube.illumination[face])
+                rasterize(front[0], front[i], front[i+1], light: light)
             }
             return
         }
     }
     let ab = unit(a+b), bc = unit(b+c), ca = unit(c+a)
-    draw(a, ab, ca, face: face)
-    draw(b, bc, ab, face: face)
-    draw(c, ca, bc, face: face)
-    draw(ab, bc, ca, face: face)
+    draw(a, ab, ca, plane: plane, light: light, camera: camera)
+    draw(b, bc, ab, plane: plane, light: light, camera: camera)
+    draw(c, ca, bc, plane: plane, light: light, camera: camera)
+    draw(ab, bc, ca, plane: plane, light: light, camera: camera)
 }
 
 private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, light: UInt32) {
@@ -261,8 +284,8 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, lig
             if depth > Target.depth[i] {
                 Target.depth[i] = depth
                 let tex = u*p.texture + v*q.texture + w*r.texture
-                // Two repeats across each 0.24-unit face.
-                let scale = (128 / 0.24) / tex.z
+                // Two repeats across each cube face.
+                let scale = (64 / Cube.halfWidth) / tex.z
                 let tx = Int(floor(tex.x*scale + 64)) & 63
                 let ty = Int(floor(tex.y*scale + 64)) & 63
                 let luminance = UInt32(tile[ty*64 + tx]) * light / 255
@@ -300,9 +323,19 @@ public func imagePixels() -> UnsafeMutablePointer<UInt32> {
     let count = Target.width * Target.height
     Target.pixels.update(repeating: 0xff21150e, count: count)
     Target.depth.update(repeating: -.infinity, count: count)
-    let vertices = Cube.corners.map { cameraPoint($0, Scene.camera) }
-    for i in stride(from: 0, to: Cube.indices.count, by: 3) {
-        draw(vertices[Cube.indices[i]], vertices[Cube.indices[i+1]], vertices[Cube.indices[i+2]], face: i/6)
+    let worldCamera = Scene.camera
+    for cube in RingCube.construction {
+        let camera = Frame(position: cameraPoint(worldCamera.position, cube.basis),
+                           right: cameraPoint(worldCamera.right, cube.basis),
+                           up: cameraPoint(worldCamera.up, cube.basis),
+                           forward: cameraPoint(worldCamera.forward, cube.basis))
+        let vertices = Cube.corners.map { cameraPoint($0, camera) }
+        for face in cube.faces {
+            for i in stride(from: face*6, to: face*6+6, by: 3) {
+                draw(vertices[Cube.indices[i]], vertices[Cube.indices[i+1]], vertices[Cube.indices[i+2]],
+                     plane: face/2, light: cube.light[face], camera: camera)
+            }
+        }
     }
     drawDust(from: Scene.camera)
     return Target.pixels

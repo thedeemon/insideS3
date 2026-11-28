@@ -11,7 +11,7 @@ Open <http://localhost:8000/>. Use W/S, A/D and Q/E to move forward/back, left/r
 
 The camera lives on the unit three-sphere in four dimensions. Its right, up and forward vectors form an orthonormal tangent frame. The renderer projects the initial direction of the shortest great-circle path to each vertex through a perspective camera. Moving rotates the camera position and the corresponding tangent axis together.
 
-The cube is centered about 0.644 sphere radii ahead. Its vertices start about 0.55 to 0.78 radii from the camera. Swift renders the 640 × 480 RGBA buffer in WebAssembly, and JavaScript handles keyboard input and displays the pixels.
+Two perpendicular great circles each carry 26 cubes. The rings share the starting cube, centered about 0.644 sphere radii ahead, and the cube at its antipode. A local half-width of tan(π/26) makes neighboring end faces coincide around each closed loop. Swift renders the 640 × 480 RGBA buffer in WebAssembly, and JavaScript handles keyboard input and displays the pixels.
 
 The mesh uses eight shared vertices and twelve indexed triangles. Triangles larger than 200 square pixels split into four at normalized 4D edge midpoints. Each face shades its cobblestone texture with precomputed sunlight. At the screen edges, only pixel coverage is cropped, so crossing an edge preserves the subdivision pattern. Swift generates a seamless 64 × 64 cobblestone tile on the first frame. It repeats twice in each direction per face using perspective-correct texture coordinates. The rasterizer interpolates depth at each pixel and keeps the nearest surface.
 
