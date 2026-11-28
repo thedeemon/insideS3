@@ -84,14 +84,49 @@ private func cameraPoint(_ p: Vector, _ f: Frame) -> Vector {
     Vector((p*f.right).sum(), (p*f.up).sum(), (p*f.forward).sum(), (p*f.position).sum())
 }
 
-private struct ScreenPoint {
-    let x, y, depth: Double
+private enum Cobblestone {
+    // Four staggered rows of hand-sized stones. Both the joint offsets and
+    // the per-stone variation repeat after 64 texels in either direction.
+    static let tile: [UInt8] = (0..<4096).map { index in
+        let x = Double(index % 64) + 0.5, y = Double(index / 64) + 0.5
+        let phase = Double.pi / 32
+        let py = y + 1.2*sin(x*phase*2)
+        let row = Int(floor(py/16))
+        let px = x + Double(row & 1)*8 + 1.4*sin(y*phase*3)
+        let col = Int(floor(px/16))
+        let dx = px - Double(col*16+8), dy = py - Double(row*16+8)
+        // Signed distance to a rounded rectangle gives a recessed joint and bevel.
+        let ax = abs(dx)-4.3, ay = abs(dy)-4.5
+        let ox = max(ax,0), oy = max(ay,0)
+        let inset = 3.0 - (ox*ox + oy*oy).squareRoot() - min(max(ax,ay),0)
+        let bevel = min(1, max(0, inset/1.6))
+        let stone = ((col & 3)*13 + (row & 3)*23) % 37
+        var noise = UInt32(index+1) &* 2654435761
+        noise = (noise ^ (noise >> 16)) &* 2246822519
+        let grain = Double(noise >> 28) - 7
+        let light = 105 + Double(stone) - (dx+dy)*1.6
+        return UInt8(48 + bevel*light + grain)
+    }
 }
 
-private func project(_ p: Vector) -> ScreenPoint {
+private struct ScreenPoint {
+    let x, y, depth: Double
+    let texture: SIMD3<Double>
+}
+
+private func project(_ p: Vector, plane: Int) -> ScreenPoint {
     // Along any one pixel ray, w/z is proportional to cot(geodesic distance).
     // It increases toward the camera and interpolates linearly on screen.
-    ScreenPoint(x: 320 + 420*p.x/p.z, y: 240 - 420*p.y/p.z, depth: p.w/p.z)
+    let f = Scene.camera
+    let world = p.x*f.right + p.y*f.up + p.z*f.forward + p.w*f.position
+    // Undo the cube's initial rotation to recover homogeneous cube coordinates.
+    let localZ = 0.8*world.z - 0.6*world.w
+    let localW = 0.6*world.z + 0.8*world.w
+    let u = plane == 1 ? localZ : world.x
+    let v = plane == 2 ? localZ : world.y
+    // Ratios of these interpolants give perspective-correct face coordinates.
+    let texture = SIMD3(u, v, localW) / p.z
+    return ScreenPoint(x: 320 + 420*p.x/p.z, y: 240 - 420*p.y/p.z, depth: p.w/p.z, texture: texture)
 }
 
 private func edge(_ a: ScreenPoint, _ b: ScreenPoint, _ x: Double, _ y: Double) -> Double {
@@ -112,7 +147,7 @@ private func triangleColor(_ corner: Vector) -> UInt32 {
     return 0xff404040 + (hash & 0x00bfbfbf)
 }
 
-private func draw(_ a: Vector, _ b: Vector, _ c: Vector) {
+private func draw(_ a: Vector, _ b: Vector, _ c: Vector, plane: Int) {
     // A great-circle edge stays within any homogeneous half-space containing
     // both endpoints. Reject invisible branches without changing their vertices.
     for normal in Target.viewportPlanes {
@@ -122,7 +157,7 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector) {
     let near = 1e-7
     guard max(a.z, b.z, c.z) >= near else { return }
     if min(a.z, b.z, c.z) >= near {
-        let p = project(a), q = project(b), r = project(c)
+        let p = project(a, plane: plane), q = project(b, plane: plane), r = project(c, plane: plane)
         if abs(edge(p, q, r.x, r.y)) <= 400 {
             rasterize(p, q, r, color: triangleColor(a))
             return
@@ -130,7 +165,7 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector) {
     } else {
         // Perspective division is singular at z=0. Measure the front portion,
         // but always subdivide the original spherical triangle.
-        let front = clipped([a,b,c], normal: Vector(0,0,1,0), offset: near).map(project)
+        let front = clipped([a,b,c], normal: Vector(0,0,1,0), offset: near).map { project($0, plane: plane) }
         guard front.count >= 3 else { return }
         var twiceArea = 0.0
         for i in 1..<front.count-1 {
@@ -145,10 +180,10 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector) {
         }
     }
     let ab = unit(a+b), bc = unit(b+c), ca = unit(c+a)
-    draw(a, ab, ca)
-    draw(b, bc, ab)
-    draw(c, ca, bc)
-    draw(ab, bc, ca)
+    draw(a, ab, ca, plane: plane)
+    draw(b, bc, ab, plane: plane)
+    draw(c, ca, bc, plane: plane)
+    draw(ab, bc, ca, plane: plane)
 }
 
 private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, color: UInt32) {
@@ -160,6 +195,11 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, col
     let top = ceil(max(0, min(p.y,q.y,r.y) - 0.5))
     let bottom = floor(min(Double(Target.height-1), max(p.y,q.y,r.y) - 0.5))
     guard left <= right && top <= bottom else { return }
+    let tile = Cobblestone.tile
+    // Retain a subtle first-corner tint so the subdivision stays visible.
+    let red = 168 + (color & 255)/3
+    let green = 168 + ((color >> 8) & 255)/3
+    let blue = 168 + ((color >> 16) & 255)/3
     for y in Int(top)...Int(bottom) {
         for x in Int(left)...Int(right) {
             let sx = Double(x)+0.5, sy = Double(y)+0.5
@@ -171,7 +211,14 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, col
             let i = y*Target.width + x
             if depth > Target.depth[i] {
                 Target.depth[i] = depth
-                Target.pixels[i] = color
+                let tex = u*p.texture + v*q.texture + w*r.texture
+                // Two repeats across each 0.24-unit face.
+                let scale = (128 / 0.24) / tex.z
+                let tx = Int(floor(tex.x*scale + 64)) & 63
+                let ty = Int(floor(tex.y*scale + 64)) & 63
+                let value = UInt32(tile[ty*64 + tx])
+                Target.pixels[i] = 0xff000000 | (value*red/255)
+                    | ((value*green/255) << 8) | ((value*blue/255) << 16)
             }
         }
     }
@@ -207,7 +254,7 @@ public func imagePixels() -> UnsafeMutablePointer<UInt32> {
     Target.depth.update(repeating: -.infinity, count: count)
     let vertices = Cube.corners.map { cameraPoint($0, Scene.camera) }
     for i in stride(from: 0, to: Cube.indices.count, by: 3) {
-        draw(vertices[Cube.indices[i]], vertices[Cube.indices[i+1]], vertices[Cube.indices[i+2]])
+        draw(vertices[Cube.indices[i]], vertices[Cube.indices[i+1]], vertices[Cube.indices[i+2]], plane: i/12)
     }
     return Target.pixels
 }
