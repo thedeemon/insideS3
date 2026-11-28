@@ -200,20 +200,6 @@ private func edge(_ a: ScreenPoint, _ b: ScreenPoint, _ x: Double, _ y: Double) 
     (b.x-a.x)*(y-a.y) - (b.y-a.y)*(x-a.x)
 }
 
-private func triangleColor(_ corner: Vector) -> UInt32 {
-    let f = Scene.camera
-    let world = corner.x*f.right + corner.y*f.up + corner.z*f.forward + corner.w*f.position
-    // Quantize before hashing so roundoff from camera motion does not change the tint.
-    var hash: UInt32 = 2166136261
-    for i in 0..<4 {
-        let coordinate = Int32((world[i] * 65536).rounded(.toNearestOrEven))
-        hash = (hash ^ UInt32(bitPattern: coordinate)) &* 16777619
-    }
-    hash ^= hash >> 16
-    // Keep all channels bright enough to stand out against the background.
-    return 0xff404040 + (hash & 0x00bfbfbf)
-}
-
 private func draw(_ a: Vector, _ b: Vector, _ c: Vector, face: Int) {
     // A great-circle edge stays within any homogeneous half-space containing
     // both endpoints. Reject invisible branches without changing their vertices.
@@ -227,7 +213,7 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector, face: Int) {
     if min(a.z, b.z, c.z) >= near {
         let p = project(a, plane: plane), q = project(b, plane: plane), r = project(c, plane: plane)
         if abs(edge(p, q, r.x, r.y)) <= 400 {
-            rasterize(p, q, r, color: triangleColor(a), light: Cube.illumination[face])
+            rasterize(p, q, r, light: Cube.illumination[face])
             return
         }
     } else {
@@ -240,9 +226,8 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector, face: Int) {
             twiceArea += abs(edge(front[0], front[i], front[i+1].x, front[i+1].y))
         }
         if twiceArea <= 400 {
-            let color = triangleColor(a)
             for i in 1..<front.count-1 {
-                rasterize(front[0], front[i], front[i+1], color: color, light: Cube.illumination[face])
+                rasterize(front[0], front[i], front[i+1], light: Cube.illumination[face])
             }
             return
         }
@@ -254,7 +239,7 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector, face: Int) {
     draw(ab, bc, ca, face: face)
 }
 
-private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, color: UInt32, light: UInt32) {
+private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, light: UInt32) {
     let twiceArea = edge(p, q, r.x, r.y)
     guard abs(twiceArea) > 1e-12 else { return }
     // Clamp in floating point before converting very distant projections to wasm32 Int.
@@ -264,10 +249,6 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, col
     let bottom = floor(min(Double(Target.height-1), max(p.y,q.y,r.y) - 0.5))
     guard left <= right && top <= bottom else { return }
     let tile = Cobblestone.tile
-    // Retain a subtle first-corner tint so the subdivision stays visible.
-    let red = (168 + (color & 255)/3) * light / 255
-    let green = (168 + ((color >> 8) & 255)/3) * light / 255
-    let blue = (168 + ((color >> 16) & 255)/3) * light / 255
     for y in Int(top)...Int(bottom) {
         for x in Int(left)...Int(right) {
             let sx = Double(x)+0.5, sy = Double(y)+0.5
@@ -284,9 +265,8 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, col
                 let scale = (128 / 0.24) / tex.z
                 let tx = Int(floor(tex.x*scale + 64)) & 63
                 let ty = Int(floor(tex.y*scale + 64)) & 63
-                let value = UInt32(tile[ty*64 + tx])
-                Target.pixels[i] = 0xff000000 | (value*red/255)
-                    | ((value*green/255) << 8) | ((value*blue/255) << 16)
+                let luminance = UInt32(tile[ty*64 + tx]) * light / 255
+                Target.pixels[i] = 0xff000000 | luminance | (luminance << 8) | (luminance << 16)
             }
         }
     }
