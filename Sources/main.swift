@@ -1,16 +1,16 @@
 import WASILibc
 
 // Unit S³ in R⁴. The last three frame vectors span the camera's tangent space.
-private typealias Vector = SIMD4<Double>
-private struct Frame {
+typealias Vector = SIMD4<Double>
+struct Frame {
     var position = Vector(0, 0, 0, 1)
     var right = Vector(1, 0, 0, 0)
     var up = Vector(0, 1, 0, 0)
     var forward = Vector(0, 0, 1, 0)
 }
-private enum Scene { static var camera = Frame() }
+enum Scene { static var camera = Frame() }
 
-private func rotate(_ a: inout Vector, _ b: inout Vector, _ angle: Double) {
+func rotate(_ a: inout Vector, _ b: inout Vector, _ angle: Double) {
     let c = cos(angle)
     let s = sin(angle)
     let old = a
@@ -52,9 +52,9 @@ public func cameraStep(_ keys: Int32, _ seconds: Double) {
     }
 }
 
-private func unit(_ v: Vector) -> Vector { v / (v * v).sum().squareRoot() }
+func unit(_ v: Vector) -> Vector { v / (v * v).sum().squareRoot() }
 
-private enum Cube {
+enum Cube {
     static let ringCount = 26
     // The two end faces are at angular offsets ±π/N from the cube center.
     static let halfWidth = tan(Double.pi / Double(ringCount))
@@ -77,7 +77,7 @@ private enum Cube {
     ]
 }
 
-private enum World {
+enum World {
     static let intersection: Frame = {
         var frame = Frame()
         rotate(&frame.position, &frame.forward, atan2(0.6, 0.8))
@@ -86,11 +86,11 @@ private enum World {
     static let sun = unit(-0.55*intersection.right + 0.80*intersection.up - 0.70*intersection.forward)
 }
 
-private func illumination(_ normal: Vector, toward sun: Vector, ambient: Double = 0.38) -> UInt32 {
+func illumination(_ normal: Vector, toward sun: Vector, ambient: Double = 0.38) -> UInt32 {
     UInt32(255 * (ambient + (1 - ambient) * max(0, (unit(normal)*sun).sum())))
 }
 
-private struct RingCube {
+struct RingCube {
     let basis: Frame
     struct Face {
         let index: Int
@@ -135,7 +135,7 @@ private struct RingCube {
     }()
 }
 
-private enum Target {
+enum Target {
     static let viewportPlanes: [Vector] = [
         Vector(420,0,320,0), Vector(-420,0,320,0),
         Vector(0,420,240,0), Vector(0,-420,240,0)
@@ -148,18 +148,18 @@ private enum Target {
 
 // Work in the camera's orthonormal 4D basis. Normalization and great-circle
 // midpoints in this basis are identical to those in world coordinates.
-private func cameraPoint(_ p: Vector, _ f: Frame) -> Vector {
+func cameraPoint(_ p: Vector, _ f: Frame) -> Vector {
     Vector((p*f.right).sum(), (p*f.up).sum(), (p*f.forward).sum(), (p*f.position).sum())
 }
 
-private func localCamera(_ world: Frame, in basis: Frame) -> Frame {
+func localCamera(_ world: Frame, in basis: Frame) -> Frame {
     Frame(position: cameraPoint(world.position, basis),
           right: cameraPoint(world.right, basis),
           up: cameraPoint(world.up, basis),
           forward: cameraPoint(world.forward, basis))
 }
 
-private enum Dust {
+enum Dust {
     static let minimumDot = cos(0.6)
     static let points: [Vector] = {
         var seed: UInt32 = 0x893ab7d1
@@ -183,11 +183,11 @@ private enum Dust {
     }()
 }
 
-private func screenPosition(_ p: Vector) -> (x: Double, y: Double, depth: Double) {
+func screenPosition(_ p: Vector) -> (x: Double, y: Double, depth: Double) {
     (320 + 420*p.x/p.z, 240 - 420*p.y/p.z, p.w/p.z)
 }
 
-private func blend(_ color: UInt32, over backdrop: UInt32, opacity: Double) -> UInt32 {
+func blend(_ color: UInt32, over backdrop: UInt32, opacity: Double) -> UInt32 {
     let visibility = UInt32(min(1, max(0, opacity)) * 256)
     let remainder = 256 - visibility
     func channel(_ shift: Int) -> UInt32 {
@@ -198,7 +198,7 @@ private func blend(_ color: UInt32, over backdrop: UInt32, opacity: Double) -> U
     return 0xff000000 | channel(0) | channel(8) | channel(16)
 }
 
-private func drawDust(from frame: Frame) {
+func drawDust(from frame: Frame) {
     var visible: [Vector] = []
     for point in Dust.points {
         // The dot product of unit positions is the cosine of their geodesic distance.
@@ -228,7 +228,7 @@ private func drawDust(from frame: Frame) {
     }
 }
 
-private enum Cobblestone {
+enum Cobblestone {
     // Four staggered rows of hand-sized stones. Both the joint offsets and
     // the per-stone variation repeat after 64 texels in either direction.
     static let tile: [UInt8] = (0..<4096).map { index in
@@ -253,12 +253,12 @@ private enum Cobblestone {
     }
 }
 
-private enum Surface {
+enum Surface {
     case cobblestone(plane: Int, tile: [UInt32])
     case planet(tile: [UInt32])
 }
 
-private struct Planet {
+struct Planet {
     let basis: Frame
     let texture: [UInt32]
     static let radius = 0.075
@@ -370,12 +370,12 @@ private struct Planet {
     }
 }
 
-private struct ScreenPoint {
+struct ScreenPoint {
     let x, y, depth: Double
     let texture: SIMD3<Double>
 }
 
-private func project(_ p: Vector, surface: Surface, camera: Frame) -> ScreenPoint {
+func project(_ p: Vector, surface: Surface, camera: Frame) -> ScreenPoint {
     // Along any one pixel ray, w/z is proportional to cot(geodesic distance).
     // It increases toward the camera and interpolates linearly on screen.
     // The camera frame is expressed in the current object's coordinates.
@@ -391,11 +391,11 @@ private func project(_ p: Vector, surface: Surface, camera: Frame) -> ScreenPoin
     return ScreenPoint(x: sample.x, y: sample.y, depth: sample.depth, texture: texture)
 }
 
-private func edge(_ a: ScreenPoint, _ b: ScreenPoint, _ x: Double, _ y: Double) -> Double {
+func edge(_ a: ScreenPoint, _ b: ScreenPoint, _ x: Double, _ y: Double) -> Double {
     (b.x-a.x)*(y-a.y) - (b.y-a.y)*(x-a.x)
 }
 
-private func draw(_ a: Vector, _ b: Vector, _ c: Vector, surface: Surface, camera: Frame) {
+func draw(_ a: Vector, _ b: Vector, _ c: Vector, surface: Surface, camera: Frame) {
     // A great-circle edge stays within any homogeneous half-space containing
     // both endpoints. Reject invisible branches without changing their vertices.
     for normal in Target.viewportPlanes {
@@ -433,7 +433,7 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector, surface: Surface, camer
     draw(ab, bc, ca, surface: surface, camera: camera)
 }
 
-private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, surface: Surface) {
+func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, surface: Surface) {
     var a = p, b = q, c = r
     if a.y > b.y { swap(&a, &b) }
     if b.y > c.y { swap(&b, &c) }
@@ -521,7 +521,7 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, sur
 }
 
 // Clip homogeneous chords before perspective division.
-private func clipped(_ polygon: [Vector], normal: Vector, offset: Double = 0) -> [Vector] {
+func clipped(_ polygon: [Vector], normal: Vector, offset: Double = 0) -> [Vector] {
     guard var previous = polygon.last else { return [] }
     var result: [Vector] = []
     var d = (previous*normal).sum() - offset
