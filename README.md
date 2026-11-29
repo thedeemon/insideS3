@@ -1,4 +1,12 @@
 # Inside S³
+ 
+Flying inside a non-euclidean 3D space of 3-sphere, in a browser using WebAssembly.
+
+![shot1](screenshots/shot1.png)
+
+![shot2](screenshots/shot2.png)
+
+[Live demo here](https://infognition.com/stuff/3sphere/index.htm)
 
 Build with the Embedded Swift 6.4.3 WASM SDK and serve the directory.
 
