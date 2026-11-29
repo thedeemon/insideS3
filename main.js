@@ -15,14 +15,21 @@ try {
     frameTime.value = `${elapsed.toFixed(2)} ms`;
     return pointer;
   }
-  const pointer = generateFrame();
-  const pixelBytes = new Uint8ClampedArray(instance.exports.memory.buffer, pointer, width * height * 4);
   const canvas = document.querySelector('#image');
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext('2d');
-  const image = new ImageData(pixelBytes, width, height);
-  context.putImageData(image, 0, 0);
+  let image;
+  function drawFrame() {
+    const pointer = generateFrame();
+    const buffer = instance.exports.memory.buffer;
+    if (!image || image.data.buffer !== buffer) {
+      const pixels = new Uint8ClampedArray(buffer, pointer, width * height * 4);
+      image = new ImageData(pixels, width, height);
+    }
+    context.putImageData(image, 0, 0);
+  }
+  drawFrame();
   status.textContent = '';
   const codes = ['KeyW', 'KeyS', 'KeyD', 'KeyA', 'KeyE', 'KeyQ',
     'ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'KeyC', 'KeyZ', 'KeyR'];
@@ -34,8 +41,7 @@ try {
     if (!keys) return;
     instance.exports.camera_step(keys, (time - previous) / 1000);
     previous = time;
-    generateFrame();
-    context.putImageData(image, 0, 0);
+    drawFrame();
     schedule();
   }
   function schedule() {

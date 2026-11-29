@@ -255,15 +255,23 @@ private enum Cobblestone {
 
 private enum Surface {
     case cobblestone(plane: Int, tile: [UInt32])
-    case mars
+    case planet(tile: [UInt32])
 }
 
-private enum Mars {
+private struct Planet {
+    let basis: Frame
+    let texture: [UInt32]
     static let radius = 0.075
-    static let basis: Frame = {
-        var frame = World.intersection
-        rotate(&frame.position, &frame.forward, -0.25)
-        return frame
+    static let bodies: [Planet] = {
+        var mars = World.intersection
+        rotate(&mars.position, &mars.forward, -0.25)
+
+        var ocean = World.intersection
+        rotate(&ocean.position, &ocean.forward, -1.6)
+        rotate(&ocean.position, &ocean.right, 0.8)
+        rotate(&ocean.position, &ocean.up, 0.8)
+        return [Planet(basis: mars, texture: bake(in: mars, color: rust)),
+                Planet(basis: ocean, texture: bake(in: ocean, color: continents))]
     }()
 
     struct Triangle {
@@ -308,7 +316,7 @@ private enum Mars {
         (x < 0 ? -1 : 1) * (1 - abs(y))
     }
 
-    static let texture: [UInt32] = {
+    static func bake(in basis: Frame, color: (Vector, UInt32) -> UInt32) -> [UInt32] {
         let sun = cameraPoint(World.sun, basis)
         let normalW = -tan(radius)
         return (0..<size*size).map { i in
@@ -318,15 +326,39 @@ private enum Mars {
             let direction = unit(Vector(z < 0 ? fold(u,v) : u, z < 0 ? fold(v,u) : v, z, 0))
             let normal = Vector(direction.x, direction.y, direction.z, normalW)
             let light = illumination(normal, toward: sun, ambient: 0.15)
-            let xyz = direction * 31 + Vector(repeating: 31.5)
-            let x = Int(xyz.x), y = Int(xyz.y), zIndex = Int(xyz.z)
-            var hash = UInt32(x + 64*y + 4096*zIndex) &* 2654435761
-            hash = (hash ^ (hash >> 16)) &* 2246822519
-            let mottling = sin(xyz.x*0.23 + sin(xyz.z*0.32)) * cos(xyz.y*0.17 - xyz.z*0.09)
-            let red = UInt32(157 + 42*mottling + Double(hash >> 27)) * light / 255
-            return red | ((red*45/100) << 8) | ((red/4) << 16)
+            return color(direction, light)
         }
-    }()
+    }
+
+    static func rust(_ direction: Vector, _ light: UInt32) -> UInt32 {
+        let xyz = direction * 31 + Vector(repeating: 31.5)
+        let x = Int(xyz.x), y = Int(xyz.y), zIndex = Int(xyz.z)
+        var hash = UInt32(x + 64*y + 4096*zIndex) &* 2654435761
+        hash = (hash ^ (hash >> 16)) &* 2246822519
+        let mottling = sin(xyz.x*0.23 + sin(xyz.z*0.32)) * cos(xyz.y*0.17 - xyz.z*0.09)
+        let red = UInt32(157 + 42*mottling + Double(hash >> 27)) * light / 255
+        return red | ((red*45/100) << 8) | ((red/4) << 16)
+    }
+
+    static func continents(_ direction: Vector, _ light: UInt32) -> UInt32 {
+        // Evaluate terrain in 3D so coastlines join across the texture's seams.
+        let x = direction.x, y = direction.y, z = direction.z
+        let broad = sin(3*x + 2*z + sin(4*y)) + 0.75*cos(4*y - 2*z + x)
+        let detail = 0.28*sin(11*x + 6*y)*cos(9*z - 4*x) + 0.09*sin(27*y + 18*z)
+        let height = broad + detail
+        let red, green, blue: UInt32
+        if height > 0.18 {
+            red = UInt32(49 + 18*height)
+            green = UInt32(143 + 22*height)
+            blue = 51
+        } else {
+            let shallow = max(0, 1 + height - 0.18)
+            red = 17
+            green = UInt32(73 + 60*shallow)
+            blue = UInt32(167 + 41*shallow)
+        }
+        return red*light/255 | ((green*light/255) << 8) | ((blue*light/255) << 16)
+    }
 
     static func coordinates(_ direction: SIMD3<Double>) -> SIMD2<Double> {
         let length = abs(direction.x) + abs(direction.y) + abs(direction.z)
@@ -352,7 +384,7 @@ private func project(_ p: Vector, surface: Surface, camera: Frame) -> ScreenPoin
     switch surface {
     case .cobblestone(let plane, _):
         texture = SIMD3(plane == 1 ? local.z : local.x, plane == 2 ? local.z : local.y, local.w) / p.z
-    case .mars:
+    case .planet:
         texture = SIMD3(local.x, local.y, local.z) / p.z
     }
     let sample = screenPosition(p)
@@ -418,7 +450,7 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, sur
     let tile: [UInt32], size: Int
     switch surface {
     case .cobblestone(_, let pixels): tile = pixels; size = 64
-    case .mars: tile = Mars.texture; size = Mars.size
+    case .planet(let pixels): tile = pixels; size = Planet.size
     }
 
     func coordinates(_ tex: SIMD3<Double>) -> SIMD2<Double> {
@@ -426,7 +458,7 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, sur
         case .cobblestone:
             // Interpolate unwrapped coordinates; wrap only at the texture lookup.
             return SIMD2(tex.x, tex.y) * ((64 / Cube.halfWidth) / tex.z) + SIMD2(repeating: 64)
-        case .mars: return Mars.coordinates(tex)
+        case .planet: return Planet.coordinates(tex)
         }
     }
 
@@ -448,14 +480,14 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, sur
         let rayY = (240-sy)/420
         func visibility(_ x: Int, _ d: Double) -> Double {
             let rayX = (Double(x)+0.5-320)/420
-            return 0.5 + 0.5*d/(rayX*rayX + rayY*rayY + 1 + d*d).squareRoot()
+            return 0.6 + 0.4*d/(rayX*rayX + rayY*rayY + 1 + d*d).squareRoot()
         }
         var x = Int(left)
         while x <= Int(right) {
             // Area alone does not bound the width of a thin triangle.
             var steps = min(15, Int(right)-x)
             var endTex = tex + Double(steps)*texStep
-            if case .mars = surface {
+            if case .planet = surface {
                 // Octahedral coordinates can jump across the back hemisphere's
                 // axes. Keep each interpolation interval on one patch.
                 while steps > 1 && ((tex.x < 0) != (endTex.x < 0) ||
@@ -527,11 +559,13 @@ public func imagePixels() -> UnsafeMutablePointer<UInt32> {
             }
         }
     }
-    let camera = localCamera(worldCamera, in: Mars.basis)
-    let vertices = Mars.mesh.vertices.map { cameraPoint($0, camera) }
-    for triangle in Mars.mesh.triangles {
-        draw(vertices[triangle.a], vertices[triangle.b], vertices[triangle.c],
-             surface: .mars, camera: camera)
+    for planet in Planet.bodies {
+        let camera = localCamera(worldCamera, in: planet.basis)
+        let vertices = Planet.mesh.vertices.map { cameraPoint($0, camera) }
+        for triangle in Planet.mesh.triangles {
+            draw(vertices[triangle.a], vertices[triangle.b], vertices[triangle.c],
+                 surface: .planet(tile: planet.texture), camera: camera)
+        }
     }
     drawDust(from: Scene.camera)
     return Target.pixels
