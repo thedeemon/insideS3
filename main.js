@@ -7,7 +7,15 @@ try {
   const { instance } = await WebAssembly.instantiate(bytes);
   const width = instance.exports.image_width();
   const height = instance.exports.image_height();
-  const pointer = instance.exports.image_pixels();
+  const frameTime = document.querySelector('#frame-time');
+  function generateFrame() {
+    const start = performance.now();
+    const pointer = instance.exports.image_pixels();
+    const elapsed = performance.now() - start;
+    frameTime.value = `${elapsed.toFixed(2)} ms`;
+    return pointer;
+  }
+  const pointer = generateFrame();
   const pixelBytes = new Uint8ClampedArray(instance.exports.memory.buffer, pointer, width * height * 4);
   const canvas = document.querySelector('#image');
   canvas.width = width;
@@ -26,7 +34,7 @@ try {
     if (!keys) return;
     instance.exports.camera_step(keys, (time - previous) / 1000);
     previous = time;
-    instance.exports.image_pixels();
+    generateFrame();
     context.putImageData(image, 0, 0);
     schedule();
   }

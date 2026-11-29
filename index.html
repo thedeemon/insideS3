@@ -11,10 +11,11 @@
 </head>
 <body>
   <h1>Inside S³</h1>
-  <canvas id="image" width="640" height="480" aria-label="Two intersecting rings of cubes viewed from inside a three-sphere"></canvas>
+  <canvas id="image" width="640" height="480" aria-label="A rust-red sphere above two intersecting rings of cubes inside a three-sphere"></canvas>
+  <p><label for="frame-time">Frame generation time</label> <output id="frame-time" aria-live="off">Waiting for first frame…</output></p>
   <p>W/S move forward/back · A/D move left/right · Q/E move down/up</p>
   <p>Arrow keys look around · Z/C roll · R resets the camera</p>
   <p id="status">Loading WASM…</p>
-  <script type="module" src="main.js"></script>
+  <script type="module" src="main.js?v=frame-time-2"></script>
 </body>
 </html>

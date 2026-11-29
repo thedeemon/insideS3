@@ -15,4 +15,6 @@ Two perpendicular great circles each carry 26 cubes. The rings share the startin
 
 The mesh uses eight shared vertices and twelve indexed triangles. Triangles larger than 200 square pixels split into four at normalized 4D edge midpoints. Each face shades its cobblestone texture with precomputed sunlight. At the screen edges, only pixel coverage is cropped, so crossing an edge preserves the subdivision pattern. Swift generates a seamless 64 × 64 cobblestone tile on the first frame. It repeats twice in each direction per face using perspective-correct texture coordinates. The rasterizer interpolates depth at each pixel and keeps the nearest surface.
 
+A Mars-like sphere floats 0.25 radians from the near intersection along the axis perpendicular to both meridians, toward the initial camera. Its 300 triangular facets sample a rust-colored 3D noise texture and share the cubes’ directional sunlight and fog.
+
 A fixed seed distributes 8,192 stationary dust points uniformly over S³. Points within 0.6 sphere radii of the camera draw as depth-tested, untextured 2 × 2 particles.

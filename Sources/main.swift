@@ -77,15 +77,26 @@ private enum Cube {
     ]
 }
 
+private enum World {
+    static let intersection: Frame = {
+        var frame = Frame()
+        rotate(&frame.position, &frame.forward, atan2(0.6, 0.8))
+        return frame
+    }()
+    static let sun = unit(-0.55*intersection.right + 0.80*intersection.up - 0.70*intersection.forward)
+}
+
+private func illumination(_ normal: Vector, toward sun: Vector) -> UInt32 {
+    UInt32(255 * (0.38 + 0.62 * max(0, (unit(normal)*sun).sum())))
+}
+
 private struct RingCube {
     let basis: Frame
     let faces: [Int]
     let light: [UInt32]
 
     static let construction: [RingCube] = {
-        var origin = Frame()
-        rotate(&origin.position, &origin.forward, atan2(0.6, 0.8))
-        let sun = unit(-0.55*origin.right + 0.80*origin.up - 0.70*origin.forward)
+        let origin = World.intersection
         var cubes: [RingCube] = []
         for horizontal in [true, false] {
             for step in 0..<Cube.ringCount {
@@ -101,9 +112,9 @@ private struct RingCube {
                 // Exclude the shared end faces along each connected axis.
                 var faces = [0, 1]
                 if !crossing { faces += horizontal ? [4, 5] : [2, 3] }
-                let localSun = cameraPoint(sun, basis)
+                let localSun = cameraPoint(World.sun, basis)
                 let light = Cube.normals.map {
-                    UInt32(255 * (0.38 + 0.62 * max(0, (unit($0)*localSun).sum())))
+                    illumination($0, toward: localSun)
                 }
                 cubes.append(RingCube(basis: basis, faces: faces, light: light))
             }
@@ -127,6 +138,13 @@ private enum Target {
 // midpoints in this basis are identical to those in world coordinates.
 private func cameraPoint(_ p: Vector, _ f: Frame) -> Vector {
     Vector((p*f.right).sum(), (p*f.up).sum(), (p*f.forward).sum(), (p*f.position).sum())
+}
+
+private func localCamera(_ world: Frame, in basis: Frame) -> Frame {
+    Frame(position: cameraPoint(world.position, basis),
+          right: cameraPoint(world.right, basis),
+          up: cameraPoint(world.up, basis),
+          forward: cameraPoint(world.forward, basis))
 }
 
 private enum Dust {
@@ -223,19 +241,88 @@ private enum Cobblestone {
     }
 }
 
+private enum Surface {
+    case cobblestone(plane: Int)
+    case mars
+}
+
+private enum Mars {
+    static let basis: Frame = {
+        var frame = World.intersection
+        rotate(&frame.position, &frame.forward, -0.25)
+        return frame
+    }()
+
+    struct Triangle {
+        let a, b, c: Int
+        let light: UInt32
+    }
+
+    static let mesh: (vertices: [Vector], triangles: [Triangle]) = {
+        let radius = 0.075
+        let sectors = 15, bands = 11
+        var vertices = [Vector(0, -sin(radius), 0, cos(radius))]
+        for band in 1..<bands {
+            let latitude = Double.pi * (Double(band)/Double(bands) - 0.5)
+            for sector in 0..<sectors {
+                let longitude = 2 * Double.pi * Double(sector)/Double(sectors)
+                vertices.append(Vector(sin(radius)*cos(latitude)*cos(longitude),
+                                       sin(radius)*sin(latitude),
+                                       sin(radius)*cos(latitude)*sin(longitude), cos(radius)))
+            }
+        }
+        let north = vertices.count
+        vertices.append(Vector(0, sin(radius), 0, cos(radius)))
+        let sun = cameraPoint(World.sun, basis)
+        var triangles: [Triangle] = []
+        func add(_ a: Int, _ b: Int, _ c: Int) {
+            let p = vertices[a], u = vertices[b]-p, v = vertices[c]-p
+            var normal = Vector(u.y*v.z-u.z*v.y, u.z*v.x-u.x*v.z, u.x*v.y-u.y*v.x, 0)
+            // The spherical facet lies in the hyperplane normal·vertex = 0.
+            normal.w = -(normal*p).sum()/p.w
+            if normal.w > 0 { normal = -normal }
+            triangles.append(Triangle(a: a, b: b, c: c, light: illumination(normal, toward: sun)))
+        }
+        for j in 0..<sectors {
+            let a = 1+j, b = 1+(j+1)%sectors
+            add(0, a, b)
+            for band in 0..<bands-2 {
+                let lo = a+band*sectors, next = b+band*sectors
+                add(lo, lo+sectors, next)
+                add(next, lo+sectors, next+sectors)
+            }
+            add(a+(bands-2)*sectors, north, b+(bands-2)*sectors)
+        }
+        return (vertices, triangles)
+    }()
+
+    // Sample the same solid texture on both sides of every facet boundary.
+    static let texture: [UInt8] = (0..<(64*64*64)).map { i in
+        let x = Double(i & 63), y = Double((i >> 6) & 63), z = Double(i >> 12)
+        var hash = UInt32(i) &* 2654435761
+        hash = (hash ^ (hash >> 16)) &* 2246822519
+        let mottling = sin(x*0.23 + sin(z*0.32)) * cos(y*0.17 - z*0.09)
+        return UInt8(157 + 42*mottling + Double(hash >> 27))
+    }
+}
+
 private struct ScreenPoint {
     let x, y, depth: Double
     let texture: SIMD3<Double>
 }
 
-private func project(_ p: Vector, plane: Int, camera: Frame) -> ScreenPoint {
+private func project(_ p: Vector, surface: Surface, camera: Frame) -> ScreenPoint {
     // Along any one pixel ray, w/z is proportional to cot(geodesic distance).
     // It increases toward the camera and interpolates linearly on screen.
-    // The camera frame is expressed in the current cube's coordinates.
+    // The camera frame is expressed in the current object's coordinates.
     let local = p.x*camera.right + p.y*camera.up + p.z*camera.forward + p.w*camera.position
-    let u = plane == 1 ? local.z : local.x
-    let v = plane == 2 ? local.z : local.y
-    let texture = SIMD3(u, v, local.w) / p.z
+    let texture: SIMD3<Double>
+    switch surface {
+    case .cobblestone(let plane):
+        texture = SIMD3(plane == 1 ? local.z : local.x, plane == 2 ? local.z : local.y, local.w) / p.z
+    case .mars:
+        texture = SIMD3(local.x, local.y, local.z) / p.z
+    }
     let sample = screenPosition(p)
     return ScreenPoint(x: sample.x, y: sample.y, depth: sample.depth, texture: texture)
 }
@@ -244,7 +331,7 @@ private func edge(_ a: ScreenPoint, _ b: ScreenPoint, _ x: Double, _ y: Double) 
     (b.x-a.x)*(y-a.y) - (b.y-a.y)*(x-a.x)
 }
 
-private func draw(_ a: Vector, _ b: Vector, _ c: Vector, plane: Int, light: UInt32, camera: Frame) {
+private func draw(_ a: Vector, _ b: Vector, _ c: Vector, surface: Surface, light: UInt32, camera: Frame) {
     // A great-circle edge stays within any homogeneous half-space containing
     // both endpoints. Reject invisible branches without changing their vertices.
     for normal in Target.viewportPlanes {
@@ -254,15 +341,15 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector, plane: Int, light: UInt
     let near = 1e-7
     guard max(a.z, b.z, c.z) >= near else { return }
     if min(a.z, b.z, c.z) >= near {
-        let p = project(a, plane: plane, camera: camera), q = project(b, plane: plane, camera: camera), r = project(c, plane: plane, camera: camera)
+        let p = project(a, surface: surface, camera: camera), q = project(b, surface: surface, camera: camera), r = project(c, surface: surface, camera: camera)
         if abs(edge(p, q, r.x, r.y)) <= 400 {
-            rasterize(p, q, r, light: light)
+            rasterize(p, q, r, surface: surface, light: light)
             return
         }
     } else {
         // Perspective division is singular at z=0. Measure the front portion,
         // but always subdivide the original spherical triangle.
-        let front = clipped([a,b,c], normal: Vector(0,0,1,0), offset: near).map { project($0, plane: plane, camera: camera) }
+        let front = clipped([a,b,c], normal: Vector(0,0,1,0), offset: near).map { project($0, surface: surface, camera: camera) }
         guard front.count >= 3 else { return }
         var twiceArea = 0.0
         for i in 1..<front.count-1 {
@@ -270,19 +357,19 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector, plane: Int, light: UInt
         }
         if twiceArea <= 400 {
             for i in 1..<front.count-1 {
-                rasterize(front[0], front[i], front[i+1], light: light)
+                rasterize(front[0], front[i], front[i+1], surface: surface, light: light)
             }
             return
         }
     }
     let ab = unit(a+b), bc = unit(b+c), ca = unit(c+a)
-    draw(a, ab, ca, plane: plane, light: light, camera: camera)
-    draw(b, bc, ab, plane: plane, light: light, camera: camera)
-    draw(c, ca, bc, plane: plane, light: light, camera: camera)
-    draw(ab, bc, ca, plane: plane, light: light, camera: camera)
+    draw(a, ab, ca, surface: surface, light: light, camera: camera)
+    draw(b, bc, ab, surface: surface, light: light, camera: camera)
+    draw(c, ca, bc, surface: surface, light: light, camera: camera)
+    draw(ab, bc, ca, surface: surface, light: light, camera: camera)
 }
 
-private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, light: UInt32) {
+private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, surface: Surface, light: UInt32) {
     let twiceArea = edge(p, q, r.x, r.y)
     guard abs(twiceArea) > 1e-12 else { return }
     // Clamp in floating point before converting very distant projections to wasm32 Int.
@@ -291,7 +378,6 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, lig
     let top = ceil(max(0, min(p.y,q.y,r.y) - 0.5))
     let bottom = floor(min(Double(Target.height-1), max(p.y,q.y,r.y) - 0.5))
     guard left <= right && top <= bottom else { return }
-    let tile = Cobblestone.tile
     for y in Int(top)...Int(bottom) {
         for x in Int(left)...Int(right) {
             let sx = Double(x)+0.5, sy = Double(y)+0.5
@@ -304,12 +390,20 @@ private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, lig
             if depth > Target.depth[i] {
                 Target.depth[i] = depth
                 let tex = u*p.texture + v*q.texture + w*r.texture
-                // Two repeats across each cube face.
-                let scale = (64 / Cube.halfWidth) / tex.z
-                let tx = Int(floor(tex.x*scale + 64)) & 63
-                let ty = Int(floor(tex.y*scale + 64)) & 63
-                let luminance = UInt32(tile[ty*64 + tx]) * light / 255
-                let color = luminance | (luminance << 8) | (luminance << 16)
+                let color: UInt32
+                switch surface {
+                case .cobblestone:
+                    let scale = (64 / Cube.halfWidth) / tex.z
+                    let tx = Int(floor(tex.x*scale + 64)) & 63
+                    let ty = Int(floor(tex.y*scale + 64)) & 63
+                    let value = UInt32(Cobblestone.tile[ty*64 + tx]) * light / 255
+                    color = value | (value << 8) | (value << 16)
+                case .mars:
+                    let uvw = tex * (31 / (tex*tex).sum().squareRoot()) + SIMD3(repeating: 31.5)
+                    let index = Int(uvw.x) + 64*Int(uvw.y) + 4096*Int(uvw.z)
+                    let red = UInt32(Mars.texture[index]) * light / 255
+                    color = red | ((red*45/100) << 8) | ((red/4) << 16)
+                }
                 // The camera-space point is proportional to (rayX, rayY, 1, depth).
                 // Normalize it to recover w, the cosine of its geodesic distance.
                 let rayX = (sx - 320) / 420, rayY = (240 - sy) / 420
@@ -350,17 +444,20 @@ public func imagePixels() -> UnsafeMutablePointer<UInt32> {
     Target.depth.update(repeating: -.infinity, count: count)
     let worldCamera = Scene.camera
     for cube in RingCube.construction {
-        let camera = Frame(position: cameraPoint(worldCamera.position, cube.basis),
-                           right: cameraPoint(worldCamera.right, cube.basis),
-                           up: cameraPoint(worldCamera.up, cube.basis),
-                           forward: cameraPoint(worldCamera.forward, cube.basis))
+        let camera = localCamera(worldCamera, in: cube.basis)
         let vertices = Cube.corners.map { cameraPoint($0, camera) }
         for face in cube.faces {
             for i in stride(from: face*6, to: face*6+6, by: 3) {
                 draw(vertices[Cube.indices[i]], vertices[Cube.indices[i+1]], vertices[Cube.indices[i+2]],
-                     plane: face/2, light: cube.light[face], camera: camera)
+                     surface: .cobblestone(plane: face/2), light: cube.light[face], camera: camera)
             }
         }
+    }
+    let camera = localCamera(worldCamera, in: Mars.basis)
+    let vertices = Mars.mesh.vertices.map { cameraPoint($0, camera) }
+    for triangle in Mars.mesh.triangles {
+        draw(vertices[triangle.a], vertices[triangle.b], vertices[triangle.c],
+             surface: .mars, light: triangle.light, camera: camera)
     }
     drawDust(from: Scene.camera)
     return Target.pixels
