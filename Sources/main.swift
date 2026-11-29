@@ -199,7 +199,6 @@ func blend(_ color: UInt32, over backdrop: UInt32, opacity: Double) -> UInt32 {
 }
 
 func drawDust(from frame: Frame) {
-    var visible: [Vector] = []
     for point in Dust.points {
         // The dot product of unit positions is the cosine of their geodesic distance.
         guard (frame.position*point).sum() > Dust.minimumDot else { continue }
@@ -208,12 +207,6 @@ func drawDust(from frame: Frame) {
         let sample = screenPosition(p)
         guard sample.x >= -0.5, sample.x < Double(Target.width) + 0.5,
               sample.y >= -0.5, sample.y < Double(Target.height) + 0.5 else { continue }
-        visible.append(p)
-    }
-    // Composite transparent particles from far to near over the rendered scene.
-    visible.sort { $0.w < $1.w }
-    for p in visible {
-        let sample = screenPosition(p)
         let left = Int(floor(sample.x - 0.5)), top = Int(floor(sample.y - 0.5))
         let t = min(1, (p.w - Dust.minimumDot) / (1 - Dust.minimumDot))
         let opacity = t*t*(3 - 2*t)

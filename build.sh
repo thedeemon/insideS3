@@ -13,6 +13,7 @@ swiftc -target wasm32-unknown-wasip1 -sdk "$sdk_root/WASI.sdk" \
   -resource-dir "$resource_dir" -enable-experimental-feature Embedded -wmo -O \
   -c Sources/main.swift -o "$build_dir/image.o"
 wasm-ld --no-entry --export-memory --initial-memory=5242880 \
+  --strip-all --compress-relocations \
   --export=camera_step --export=image_width --export=image_height --export=image_pixels \
   "$build_dir/image.o" -L"$sdk_root/WASI.sdk/lib/wasm32-wasip1" -lm -lc -o image.wasm
 echo "Built image.wasm"
