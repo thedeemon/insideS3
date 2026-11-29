@@ -7,12 +7,12 @@ try {
   const { instance } = await WebAssembly.instantiate(bytes);
   const width = instance.exports.image_width();
   const height = instance.exports.image_height();
-  const frameTime = document.querySelector('#frame-time');
+  // const frameTime = document.querySelector('#frame-time');
   function generateFrame() {
     const start = performance.now();
     const pointer = instance.exports.image_pixels();
     const elapsed = performance.now() - start;
-    frameTime.value = `${elapsed.toFixed(2)} ms`;
+    // frameTime.value = `${elapsed.toFixed(2)} ms`;
     return pointer;
   }
   const canvas = document.querySelector('#image');
