@@ -94,14 +94,14 @@ private struct RingCube {
     let basis: Frame
     struct Face {
         let index: Int
-        let tile: [UInt8]
+        let tile: [UInt32]
     }
     let faces: [Face]
 
     static let construction: [RingCube] = {
         let origin = World.intersection
         var cubes: [RingCube] = []
-        var tiles = Array(repeating: [UInt8](), count: 256)
+        var tiles = Array(repeating: [UInt32](), count: 256)
         for horizontal in [true, false] {
             for step in 0..<Cube.ringCount {
                 let crossing = step == 0 || step == Cube.ringCount/2
@@ -121,7 +121,10 @@ private struct RingCube {
                     let light = illumination(Cube.normals[face], toward: localSun)
                     let index = Int(light)
                     if tiles[index].isEmpty {
-                        tiles[index] = Cobblestone.tile.map { UInt8(UInt32($0) * light / 255) }
+                        tiles[index] = Cobblestone.tile.map {
+                            let gray = UInt32($0) * light / 255
+                            return 0xff000000 | gray | (gray << 8) | (gray << 16)
+                        }
                     }
                     return Face(index: face, tile: tiles[index])
                 }
@@ -251,7 +254,7 @@ private enum Cobblestone {
 }
 
 private enum Surface {
-    case cobblestone(plane: Int, tile: [UInt8])
+    case cobblestone(plane: Int, tile: [UInt32])
     case mars
 }
 
@@ -314,7 +317,7 @@ private enum Mars {
             let z = 1 - abs(u) - abs(v)
             let direction = unit(Vector(z < 0 ? fold(u,v) : u, z < 0 ? fold(v,u) : v, z, 0))
             let normal = Vector(direction.x, direction.y, direction.z, normalW)
-            let light = illumination(normal, toward: sun, ambient: 0.1)
+            let light = illumination(normal, toward: sun, ambient: 0.15)
             let xyz = direction * 31 + Vector(repeating: 31.5)
             let x = Int(xyz.x), y = Int(xyz.y), zIndex = Int(xyz.z)
             var hash = UInt32(x + 64*y + 4096*zIndex) &* 2654435761
@@ -325,14 +328,13 @@ private enum Mars {
         }
     }()
 
-    static func sample(_ direction: SIMD3<Double>) -> UInt32 {
+    static func coordinates(_ direction: SIMD3<Double>) -> SIMD2<Double> {
         let length = abs(direction.x) + abs(direction.y) + abs(direction.z)
         let x = direction.x / length, y = direction.y / length
         let u = direction.z < 0 ? fold(x,y) : x
         let v = direction.z < 0 ? fold(y,x) : y
-        let col = min(size-1, Int((u+1) * Double(size/2)))
-        let row = min(size-1, Int((v+1) * Double(size/2)))
-        return texture[row*size + col]
+        let limit = Double(size).nextDown
+        return SIMD2(min(limit, (u+1) * Double(size/2)), min(limit, (v+1) * Double(size/2)))
     }
 }
 
@@ -400,43 +402,88 @@ private func draw(_ a: Vector, _ b: Vector, _ c: Vector, surface: Surface, camer
 }
 
 private func rasterize(_ p: ScreenPoint, _ q: ScreenPoint, _ r: ScreenPoint, surface: Surface) {
-    let twiceArea = edge(p, q, r.x, r.y)
-    guard abs(twiceArea) > 1e-12 else { return }
-    // Clamp in floating point before converting very distant projections to wasm32 Int.
-    let left = ceil(max(0, min(p.x,q.x,r.x) - 0.5))
-    let right = floor(min(Double(Target.width-1), max(p.x,q.x,r.x) - 0.5))
-    let top = ceil(max(0, min(p.y,q.y,r.y) - 0.5))
-    let bottom = floor(min(Double(Target.height-1), max(p.y,q.y,r.y) - 0.5))
-    guard left <= right && top <= bottom else { return }
+    var a = p, b = q, c = r
+    if a.y > b.y { swap(&a, &b) }
+    if b.y > c.y { swap(&b, &c) }
+    if a.y > b.y { swap(&a, &b) }
+    let area = edge(a, b, c.x, c.y)
+    guard abs(area) > 1e-12 else { return }
+    let top = ceil(max(0, a.y - 0.5)), bottom = floor(min(Double(Target.height-1), c.y - 0.5))
+    guard top <= bottom else { return }
+
+    // Depth and homogeneous texture coordinates are affine in screen space.
+    let dxB = (c.y-a.y)/area, dxC = (a.y-b.y)/area
+    let depthStep = dxB*(b.depth-a.depth) + dxC*(c.depth-a.depth)
+    let texStep = dxB*(b.texture-a.texture) + dxC*(c.texture-a.texture)
+    let tile: [UInt32], size: Int
+    switch surface {
+    case .cobblestone(_, let pixels): tile = pixels; size = 64
+    case .mars: tile = Mars.texture; size = Mars.size
+    }
+
+    func coordinates(_ tex: SIMD3<Double>) -> SIMD2<Double> {
+        switch surface {
+        case .cobblestone:
+            // Interpolate unwrapped coordinates; wrap only at the texture lookup.
+            return SIMD2(tex.x, tex.y) * ((64 / Cube.halfWidth) / tex.z) + SIMD2(repeating: 64)
+        case .mars: return Mars.coordinates(tex)
+        }
+    }
+
+    let mask = size-1
     for y in Int(top)...Int(bottom) {
-        for x in Int(left)...Int(right) {
-            let sx = Double(x)+0.5, sy = Double(y)+0.5
-            let u = edge(q,r,sx,sy)/twiceArea
-            let v = edge(r,p,sx,sy)/twiceArea
-            let w = 1-u-v
-            guard min(u,v,w) >= -1e-10 else { continue }
-            let depth = u*p.depth + v*q.depth + w*r.depth
-            let i = y*Target.width + x
-            if depth > Target.depth[i] {
-                Target.depth[i] = depth
-                let tex = u*p.texture + v*q.texture + w*r.texture
-                let color: UInt32
-                switch surface {
-                case .cobblestone(_, let tile):
-                    let scale = (64 / Cube.halfWidth) / tex.z
-                    let tx = Int(floor(tex.x*scale + 64)) & 63
-                    let ty = Int(floor(tex.y*scale + 64)) & 63
-                    let value = UInt32(tile[ty*64 + tx])
-                    color = value | (value << 8) | (value << 16)
-                case .mars:
-                    color = Mars.sample(tex)
+        let sy = Double(y)+0.5
+        let t = (sy-a.y)/(c.y-a.y)
+        let longX = a.x + t*(c.x-a.x)
+        let lower = sy < b.y
+        let start = lower ? a : b, end = lower ? b : c
+        // At a flat bottom, the short edge is horizontal; use its other end.
+        let shortX = start.y == end.y ? start.x : start.x + (sy-start.y)/(end.y-start.y)*(end.x-start.x)
+        let left = ceil(max(0, min(longX,shortX)-0.5))
+        let right = floor(min(Double(Target.width-1), max(longX,shortX)-0.5))
+        guard left <= right else { continue }
+        let centerOffset = left + 0.5 - longX
+        var tex = a.texture + t*(c.texture-a.texture) + centerOffset*texStep
+        var depth = a.depth + t*(c.depth-a.depth) + centerOffset*depthStep
+        let rayY = (240-sy)/420
+        func visibility(_ x: Int, _ d: Double) -> Double {
+            let rayX = (Double(x)+0.5-320)/420
+            return 0.5 + 0.5*d/(rayX*rayX + rayY*rayY + 1 + d*d).squareRoot()
+        }
+        var x = Int(left)
+        while x <= Int(right) {
+            // Area alone does not bound the width of a thin triangle.
+            var steps = min(15, Int(right)-x)
+            var endTex = tex + Double(steps)*texStep
+            if case .mars = surface {
+                // Octahedral coordinates can jump across the back hemisphere's
+                // axes. Keep each interpolation interval on one patch.
+                while steps > 1 && ((tex.x < 0) != (endTex.x < 0) ||
+                                    (tex.y < 0) != (endTex.y < 0) ||
+                                    (tex.z < 0) != (endTex.z < 0)) {
+                    steps /= 2
+                    endTex = tex + Double(steps)*texStep
                 }
-                // The camera-space point is proportional to (rayX, rayY, 1, depth).
-                // Normalize it to recover w, the cosine of its geodesic distance.
-                let rayX = (sx - 320) / 420, rayY = (240 - sy) / 420
-                let cosineDistance = depth / (rayX*rayX + rayY*rayY + 1 + depth*depth).squareRoot()
-                Target.pixels[i] = blend(color, over: Target.background, opacity: (1 + cosineDistance) * 0.5)
             }
+            let endDepth = depth + Double(steps)*depthStep
+            let reciprocal = steps == 0 ? 0 : 1/Double(steps)
+            var uv = coordinates(tex)
+            let uvStep = (coordinates(endTex)-uv)*reciprocal
+            var opacity = visibility(x, depth)
+            let opacityStep = (visibility(x+steps, endDepth)-opacity)*reciprocal
+            let first = y*Target.width+x
+            for i in first...first+steps {
+                if depth > Target.depth[i] {
+                    Target.depth[i] = depth
+                    let tx = Int(floor(uv.x)) & mask, ty = Int(floor(uv.y)) & mask
+                    Target.pixels[i] = blend(tile[ty*size+tx], over: Target.background, opacity: opacity)
+                }
+                uv += uvStep
+                opacity += opacityStep
+                depth += depthStep
+            }
+            x += steps+1
+            tex = endTex + texStep
         }
     }
 }
