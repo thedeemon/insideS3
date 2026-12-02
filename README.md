@@ -6,6 +6,10 @@ Flying inside a non-euclidean 3D space of 3-sphere, in a browser using WebAssemb
 
 ![shot2](screenshots/shot2.png)
 
+![shot3](screenshots/shot3.png)
+
+![shot4](screenshots/shot4.png)
+
 [Live demo here](https://infognition.com/stuff/3sphere/index.htm)
 
 Build with the Embedded Swift 6.4.3 WASM SDK and serve the directory.
